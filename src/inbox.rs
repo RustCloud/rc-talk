@@ -7,7 +7,7 @@
 //! Rules:
 //! - from someone who isn't an accepted contact only `contact_request` is taken
 //!   (and nothing is answered automatically: an answer would tell the sender
-//!   that the username exists);
+//!   that the username exists) — a bot excepted, it takes requests at once;
 //! - nothing from a blocked contact;
 //! - a group is created only by an invite from its owner, an accepted contact;
 //!   only the owner changes it; a member leaves only by themself; messages
@@ -20,10 +20,15 @@ use crate::model::*;
 /// The most members a group has (as `jobs.add-for` takes at most 50 recipients).
 pub const MAX_MEMBERS: usize = 50;
 
+/// The state of who the user knows and what conversations they have.
+#[derive(Clone, Debug)]
 pub struct State {
     pub me: Sender,
     pub book: Book,
     pub rooms: Rooms,
+    /// `me` is a bot (the cloud's `accounts.is-bot`): it has no page to
+    /// answer from, so it takes every contact request at once.
+    pub is_bot: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -129,9 +134,11 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
             if state.book.contacts.contains_key(&from.id) {
                 return Vec::new();
             }
-            // Both asked: that's agreement on both sides.
+            // A bot has no page to answer from: it takes the request at once
+            // (the delivery answers with `contact_accept`). For a person,
+            // both asked is agreement on both sides.
             let both = state.book.asked.remove(&from.username).is_some();
-            let contact_state = if both { ContactState::Accepted } else { ContactState::Incoming };
+            let contact_state = if state.is_bot || both { ContactState::Accepted } else { ContactState::Incoming };
             state.book.contacts.insert(
                 from.id.clone(),
                 Contact {
@@ -141,7 +148,7 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
                     since: now,
                 },
             );
-            if both {
+            if contact_state == ContactState::Accepted {
                 state.direct_room(&from.id, Person::from(from));
             }
             Vec::new()
@@ -257,7 +264,11 @@ mod tests {
     }
 
     fn state(me: &str) -> State {
-        State { me: sender(me), book: Book::default(), rooms: Rooms::new() }
+        State { me: sender(me), book: Book::default(), rooms: Rooms::new(), is_bot: false }
+    }
+
+    fn bot_state(me: &str) -> State {
+        State { is_bot: true, ..state(me) }
     }
 
     fn member(name: &str) -> Member {
@@ -341,6 +352,35 @@ mod tests {
         apply(&mut alice, &new_bob, &envelope(Body::ContactRequest), Utc::now());
         assert_eq!(alice.book.contacts["id-new"].state, ContactState::Incoming);
         assert_eq!(alice.book.contacts["id-bob"].state, ContactState::Accepted);
+    }
+
+    #[test]
+    fn a_bot_takes_every_request_at_once() {
+        let mut bot = bot_state("helper_bot");
+        apply(&mut bot, &sender("alice"), &envelope(Body::ContactRequest), Utc::now());
+        assert_eq!(bot.book.contacts["id-alice"].state, ContactState::Accepted);
+        // And its messages land in the direct chat right away.
+        let room = direct_room_id("id-helper_bot", "id-alice");
+        let msg = Body::Msg { room: room.clone(), text: "hi".into() };
+        assert_eq!(apply(&mut bot, &sender("alice"), &envelope(msg), Utc::now()).len(), 1);
+        assert_eq!(bot.rooms[&room].unread, 1);
+    }
+
+    #[test]
+    fn a_bot_stays_closed_to_a_blocked_one() {
+        let mut bot = bot_state("helper_bot");
+        let mallory = sender("mallory");
+        bot.book.contacts.insert(
+            mallory.id.clone(),
+            Contact {
+                state: ContactState::Blocked,
+                username: "mallory".into(),
+                display_name: "m".into(),
+                since: Utc::now(),
+            },
+        );
+        apply(&mut bot, &mallory, &envelope(Body::ContactRequest), Utc::now());
+        assert_eq!(bot.book.contacts[&mallory.id].state, ContactState::Blocked);
     }
 
     #[test]

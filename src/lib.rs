@@ -6,13 +6,15 @@
 //! | `/`         | the page (`/app.js`, `/app.css`)                  |
 //! | `/api/…`    | its JSON API ([`api`])                            |
 //! | `/status`   | the administrator's Status tab                    |
+//! | `/api/bot/*`| the bot's own API: polls its chats ([`bots`])     |
 
-// The bindings of API 0.2.19 have a function of 8 arguments.
+// The bindings of API 0.2.22 have a function of 8 arguments.
 #![allow(clippy::too_many_arguments)]
 
 wit_bindgen::generate!({ path: "wit", world: "app-with-jobs" });
 
 pub mod api;
+pub mod bots;
 pub mod delivery;
 pub mod inbox;
 pub mod livekit;

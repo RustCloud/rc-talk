@@ -3,7 +3,7 @@
 // The server instantiates the app for each request to its routes
 // (`/app/<id>/...`) and calls `handle`. The app reaches the server only
 // through the interfaces it imports here; everything else is denied.
-package rustcloud:app@0.2.19;
+package rustcloud:app@0.2.22;
 
 interface types {
     /// An HTTP request to the app's routes.
@@ -206,6 +206,20 @@ interface files {
     /// Up to `length` bytes of a version from `offset`, at most
     /// `data-bytes` (`limits`) at once.
     read-version: func(id: string, version-id: string, offset: u64, length: u64) -> result<list<u8>, error>;
+
+    /// The times of a file as the client that uploaded it told them
+    /// (since 0.2.21). `updated-at` of a node is when the server last
+    /// changed it: for a photo uploaded today, today.
+    record file-times {
+        /// RFC 3339. When the content was last changed, as the client that
+        /// wrote it said (the file's mtime); `updated-at` if it didn't.
+        modified-at: string,
+        /// RFC 3339. When the file was created on the device it came from,
+        /// as its client said; when it came to the server if it didn't.
+        born-at: string,
+    }
+
+    get-times: func(id: string) -> result<file-times, error>;
 }
 
 /// Folders of their AppData other users shared with the user the request came
@@ -270,8 +284,9 @@ interface shares {
 /// (since 0.2.2).
 interface settings {
     /// A JSON object, key → value: `true`, a number, a string or a list of
-    /// strings. Settings never filled in are missing. Secrets (API keys) are
-    /// included: the app needs them, the browser never gets them back.
+    /// strings. A setting left empty has the manifest's `default` (since
+    /// 0.2.20), or is missing without one. Secrets (API keys) are included:
+    /// the app needs them, the browser never gets them back.
     values: func() -> string;
 }
 
@@ -580,6 +595,21 @@ interface jobs {
     unblock: func(user-id: string) -> result<_, error>;
     /// Ids of the users the user of the request blocked in this app.
     blocked: func() -> result<list<string>, error>;
+}
+
+/// Accounts of the server (since 0.2.22).
+interface accounts {
+    variant error {
+        /// The request has no logged-in user.
+        no-user,
+        other(string),
+    }
+
+    /// Whether the account with this id (a UUID, as in `user`) is a bot: a
+    /// program a user runs, not a person. A bot comes to the app like any
+    /// user, with AppData of its own, and reaches the people its owner
+    /// reaches; whose it is, the app doesn't learn. False for ids nobody has.
+    is-bot: func(user-id: string) -> result<bool, error>;
 }
 
 /// What the panel shows the user for the app (since 0.2.19): a number by
@@ -947,6 +977,7 @@ world app {
     import storage;
     import jobs;
     import notify;
+    import accounts;
     import use-ffmpeg;
     import use-onnx;
     import proxy;
@@ -973,6 +1004,7 @@ world app-with-jobs {
     import storage;
     import jobs;
     import notify;
+    import accounts;
     import use-ffmpeg;
     import use-onnx;
     import proxy;

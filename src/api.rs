@@ -19,6 +19,8 @@
 //! | `POST /rooms/<id>/read`              |                            | nothing unread                        |
 //! | `POST /rooms/<id>/call`              |                            | `{url, token, room}` for LiveKit      |
 //!
+//! `/api/bot/…` is the bot's own API — [`crate::bots`], over the same state.
+//!
 //! A change is checked on the state as loaded, sent, and then made with
 //! [`store::update`], which may make it again on a newer state (a delivery
 //! came in between): sending happens once, outside it.
@@ -34,11 +36,11 @@ use crate::rustcloud::app::{http, jobs, log, settings};
 use crate::store;
 use crate::{livekit, random_id, Response, User};
 
-type Failure = (u16, &'static str);
-type Answer = Result<Value, Failure>;
+pub(crate) type Failure = (u16, &'static str);
+pub(crate) type Answer = Result<Value, Failure>;
 
 const BAD: Failure = (400, "BAD_REQUEST");
-const NOT_FOUND: Failure = (404, "NOT_FOUND");
+pub(crate) const NOT_FOUND: Failure = (404, "NOT_FOUND");
 const FORBIDDEN: Failure = (403, "FORBIDDEN");
 const TOO_MANY: Failure = (429, "TOO_MANY");
 
@@ -65,18 +67,21 @@ fn route(user: &User, method: &str, path: &str, query: &str, body: &[u8]) -> Ans
         ("POST", ["rooms", id, "messages"]) => send(user, id, &parse::<Text>(body)?.text),
         ("POST", ["rooms", id, "edit"]) => edit(user, id, parse(body)?),
         ("POST", ["rooms", id, "delete"]) => delete(user, id, parse(body)?),
-        ("POST", ["rooms", id, "read"]) => read(user, id),
+        ("POST", ["rooms", id, "read"]) => read(user, id, None),
         ("POST", ["rooms", id, "call"]) => call(user, id),
+        (method, segments) if segments.first().is_some_and(|s| *s == "bot") => {
+            crate::bots::handle(user, method, &segments[1..], query, body)
+        }
         _ => Err(NOT_FOUND),
     }
 }
 
-fn fail(error: String) -> Failure {
+pub(crate) fn fail(error: String) -> Failure {
     log::warn(&format!("talk: {error}"));
     (500, "FAILED")
 }
 
-fn parse<T: for<'a> Deserialize<'a>>(body: &[u8]) -> Result<T, Failure> {
+pub(crate) fn parse<T: for<'a> Deserialize<'a>>(body: &[u8]) -> Result<T, Failure> {
     serde_json::from_slice(body).map_err(|_| BAD)
 }
 
@@ -109,7 +114,7 @@ struct Change {
     text: String,
 }
 
-fn load(user: &User) -> Result<State, Failure> {
+pub(crate) fn load(user: &User) -> Result<State, Failure> {
     store::load(delivery::sender(user)).map_err(fail)
 }
 
@@ -141,14 +146,20 @@ fn settings_json() -> Value {
 
 fn state(user: &User) -> Answer {
     let state = load(user)?;
+    let value = state_json(&state, user);
     delivery::badge(state.waiting());
-    Ok(json!({
+    Ok(value)
+}
+
+/// What `GET /state` answers. Without the badge: a bot has no side panel.
+pub(crate) fn state_json(state: &State, user: &User) -> Value {
+    json!({
         "me": { "id": user.id, "username": user.username, "display_name": user.display_name },
         "contacts": state.book.contacts,
         "asked": state.book.asked,
         "rooms": state.rooms,
         "calls": livekit::Config::from_settings(&settings_json()).is_some(),
-    }))
+    })
 }
 
 fn ask(user: &User, username: String) -> Answer {
@@ -382,7 +393,7 @@ fn messages(user: &User, id: &str, before: &str) -> Answer {
     Ok(json!({ "messages": messages, "older": older }))
 }
 
-fn send(user: &User, id: &str, text: &str) -> Answer {
+pub(crate) fn send(user: &User, id: &str, text: &str) -> Answer {
     let text = text.trim_end();
     if text.trim().is_empty() {
         return Err(BAD);
@@ -446,12 +457,27 @@ fn delete(user: &User, id: &str, change: Change) -> Answer {
     Ok(json!({}))
 }
 
-fn read(user: &User, id: &str) -> Answer {
+/// Nothing unread in a room. The page reads without `seen`; a bot passes the
+/// `last_at` it saw in `updates`, and `unread` stays if a message arrived
+/// since — the next poll brings it (updates are at least once).
+pub(crate) fn read(user: &User, id: &str, seen: Option<&DateTime<Utc>>) -> Answer {
     let waiting = commit(user, |state| {
-        let found = state.rooms.get_mut(id).map(|room| room.unread = 0).is_some();
+        let found = state
+            .rooms
+            .get_mut(id)
+            .map(|room| {
+                if seen.is_none_or(|seen| room.last_at.is_none_or(|last| last <= *seen)) {
+                    room.unread = 0;
+                }
+            })
+            .is_some();
         found.then(|| state.waiting())
     })?;
-    delivery::badge(waiting.ok_or(NOT_FOUND)?);
+    let waiting = waiting.ok_or(NOT_FOUND)?;
+    // A bot has no side panel to ring.
+    if !store::is_bot(&user.id) {
+        delivery::badge(waiting);
+    }
     Ok(json!({}))
 }
 

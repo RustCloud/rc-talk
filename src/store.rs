@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::inbox::{Effect, State};
 use crate::model::*;
-use crate::rustcloud::app::appdata;
+use crate::rustcloud::app::{accounts, appdata};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -105,11 +105,18 @@ fn parse_state(bytes: Option<&[u8]>) -> Result<(Book, Rooms)> {
     }
 }
 
+/// Whether `me` is a bot, as the cloud says (`false` on any error: the rules
+/// for a person are the safer ones).
+pub fn is_bot(me: &str) -> bool {
+    accounts::is_bot(me).unwrap_or(false)
+}
+
 /// The state as it is now, to look at.
 pub fn load(me: Sender) -> Result<State> {
     let file = read_tagged(STATE)?;
     let (book, rooms) = parse_state(file.bytes.as_deref())?;
-    Ok(State { me, book, rooms })
+    let is_bot = is_bot(&me.id);
+    Ok(State { me, book, rooms, is_bot })
 }
 
 /// Loads the state, lets `change` work on it and saves it if it changed. If
@@ -117,10 +124,11 @@ pub fn load(me: Sender) -> Result<State> {
 /// way round), `change` runs again on what they wrote: it must do nothing but
 /// change the state, and expect anything it checked before to have changed.
 pub fn update<T>(me: &Sender, mut change: impl FnMut(&mut State) -> T) -> Result<T> {
+    let is_bot = is_bot(&me.id);
     for _ in 0..TRIES {
         let file = read_tagged(STATE)?;
         let (book, rooms) = parse_state(file.bytes.as_deref())?;
-        let mut state = State { me: me.clone(), book, rooms };
+        let mut state = State { me: me.clone(), book, rooms, is_bot };
         let out = change(&mut state);
         let bytes = serde_json::to_vec(&SavedRef { book: &state.book, rooms: &state.rooms })
             .map_err(|e| format!("{STATE}: {e}"))?;
