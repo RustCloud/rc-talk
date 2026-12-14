@@ -49,6 +49,19 @@ impl State {
         self.rooms.values().filter(|r| !r.left).map(|r| r.unread).sum::<u32>() + requests
     }
 
+    /// The number to show in the side panel; a bot has none.
+    pub fn badge(&self) -> Option<u32> {
+        (!self.is_bot).then(|| self.waiting())
+    }
+
+    /// Whether the sender of `envelope`, just applied, must be told that the
+    /// request is accepted. A bot answers each request of an accepted
+    /// contact, not only the first: the asker may have removed the bot, or
+    /// the answer may not have reached them.
+    pub fn owes_accept(&self, from: &Sender, envelope: &Envelope) -> bool {
+        self.is_bot && matches!(envelope.body, Body::ContactRequest) && self.accepted(&from.id)
+    }
+
     /// The direct chat with `peer`, made if there is none.
     pub fn direct_room(&mut self, peer: &str, person: Person) -> &mut Room {
         let id = direct_room_id(&self.me.id, peer);
@@ -63,6 +76,7 @@ impl State {
             last_at: None,
             last_text: String::new(),
             unread: 0,
+            pending: Vec::new(),
             left: false,
         });
         room.title = person.label();
@@ -131,7 +145,9 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
     }
     match &envelope.body {
         Body::ContactRequest => {
-            if state.book.contacts.contains_key(&from.id) {
+            // A bot leaves nobody waiting; anyone else known stays as they are.
+            let known = state.book.contacts.get(&from.id).map(|c| c.state);
+            if known.is_some_and(|known| !(state.is_bot && known == ContactState::Incoming)) {
                 return Vec::new();
             }
             // A bot has no page to answer from: it takes the request at once
@@ -191,6 +207,7 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
                 last_at: Some(now),
                 last_text: String::new(),
                 unread: 0,
+                pending: Vec::new(),
                 left: false,
             });
             entry.title = title.chars().take(100).collect();
@@ -219,6 +236,7 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
             Vec::new()
         }
         Body::Msg { room, text } => {
+            let is_bot = state.is_bot;
             let Some(room) = state.room_for(room, from) else { return Vec::new() };
             let message = Message {
                 id: envelope.id.clone(),
@@ -228,7 +246,11 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
                 edited: false,
                 deleted: false,
             };
-            room.unread += 1;
+            if is_bot {
+                room.add_pending(&message.id, day_of(&message.at));
+            } else {
+                room.unread += 1;
+            }
             if room.last_at.is_none_or(|last| last <= envelope.sent_at) {
                 room.last_at = Some(envelope.sent_at);
                 room.last_text = text.chars().take(100).collect();
@@ -367,6 +389,65 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_answers_every_request_of_an_accepted_contact() {
+        let (alice, request) = (sender("alice"), envelope(Body::ContactRequest));
+        let mut bot = bot_state("helper_bot");
+        apply(&mut bot, &alice, &request, Utc::now());
+        assert!(bot.owes_accept(&alice, &request));
+        // Alice removed the bot and asks again, or the answer was lost.
+        apply(&mut bot, &alice, &request, Utc::now());
+        assert!(bot.owes_accept(&alice, &request));
+        assert!(!bot.owes_accept(&alice, &envelope(Body::ContactAccept)), "only requests are answered");
+    }
+
+    #[test]
+    fn a_bot_accepts_one_left_waiting() {
+        let (alice, request) = (sender("alice"), envelope(Body::ContactRequest));
+        let mut bot = state("helper_bot");
+        apply(&mut bot, &alice, &request, Utc::now());
+        assert_eq!(bot.book.contacts[&alice.id].state, ContactState::Incoming);
+        bot.is_bot = true;
+        apply(&mut bot, &alice, &request, Utc::now());
+        assert!(bot.accepted(&alice.id));
+        assert!(bot.owes_accept(&alice, &request));
+    }
+
+    #[test]
+    fn a_person_never_answers_by_themself() {
+        let (alice, request) = (sender("alice"), envelope(Body::ContactRequest));
+        let mut bob = state("bob");
+        apply(&mut bob, &alice, &request, Utc::now());
+        assert!(!bob.owes_accept(&alice, &request));
+        bob.book.contacts.get_mut(&alice.id).unwrap().state = ContactState::Accepted;
+        assert!(!bob.owes_accept(&alice, &request));
+    }
+
+    #[test]
+    fn a_bot_keeps_what_it_has_not_confirmed() {
+        let mut bot = bot_state("helper_bot");
+        let alice = sender("alice");
+        apply(&mut bot, &alice, &envelope(Body::ContactRequest), Utc::now());
+        let room = direct_room_id(&bot.me.id, &alice.id);
+        let msg = |id: &str, at: chrono::DateTime<Utc>| Envelope {
+            id: id.into(),
+            sent_at: at,
+            ..envelope(Body::Msg { room: room.clone(), text: id.into() })
+        };
+        let now = Utc::now();
+        apply(&mut bot, &alice, &msg("m1", now), now);
+        apply(&mut bot, &alice, &msg("m1", now), now);
+        assert_eq!(bot.rooms[&room].unread, 1, "a retried delivery counts once");
+        // The bot answers m1; then a message sent two days ago gets through.
+        bot.rooms.get_mut(&room).unwrap().last_at = Some(now + chrono::Duration::seconds(5));
+        let late = now - chrono::Duration::days(2);
+        apply(&mut bot, &alice, &msg("late", late), now);
+        bot.rooms.get_mut(&room).unwrap().confirm(&["m1".into(), "unknown".into()]);
+        assert_eq!(bot.rooms[&room].pending, [Pending { id: "late".into(), day: day_of(&late) }]);
+        assert_eq!(bot.rooms[&room].unread, 1);
+        assert_eq!(bot.badge(), None);
+    }
+
+    #[test]
     fn a_bot_stays_closed_to_a_blocked_one() {
         let mut bot = bot_state("helper_bot");
         let mallory = sender("mallory");
@@ -381,6 +462,7 @@ mod tests {
         );
         apply(&mut bot, &mallory, &envelope(Body::ContactRequest), Utc::now());
         assert_eq!(bot.book.contacts[&mallory.id].state, ContactState::Blocked);
+        assert!(!bot.owes_accept(&mallory, &envelope(Body::ContactRequest)));
     }
 
     #[test]

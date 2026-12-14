@@ -177,9 +177,50 @@ pub struct Room {
     pub last_at: Option<DateTime<Utc>>,
     pub last_text: String,
     pub unread: u32,
+    /// Kept for a bot only: which messages it hasn't confirmed yet, in the
+    /// order they came. `unread` is their number then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<Pending>,
     /// I'm no longer in the group: kept for reading, nothing new arrives.
     #[serde(default)]
     pub left: bool,
+}
+
+/// Where to find a message a bot hasn't confirmed.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Pending {
+    pub id: String,
+    /// The file of its day.
+    pub day: String,
+}
+
+/// The most unconfirmed messages kept for a bot in one room: beyond it the
+/// oldest are let go (they stay in the history).
+pub const MAX_PENDING: usize = 1000;
+
+impl Room {
+    /// A message came that a bot has to confirm. The same one again (a
+    /// retried delivery) counts once.
+    pub fn add_pending(&mut self, id: &str, day: String) {
+        if !self.pending.iter().any(|p| p.id == id) {
+            self.pending.push(Pending { id: id.to_owned(), day });
+        }
+        let extra = self.pending.len().saturating_sub(MAX_PENDING);
+        self.pending.drain(..extra);
+        self.unread = self.pending.len() as u32;
+    }
+
+    /// The bot has dealt with these messages; the others stay unread.
+    pub fn confirm(&mut self, ids: &[String]) {
+        self.pending.retain(|p| !ids.contains(&p.id));
+        self.unread = self.pending.len() as u32;
+    }
+
+    /// Nothing unread.
+    pub fn read_all(&mut self) {
+        self.pending.clear();
+        self.unread = 0;
+    }
 }
 
 /// By room id.

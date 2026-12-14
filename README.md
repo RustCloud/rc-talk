@@ -1,7 +1,7 @@
 # rc-talk
 
 Плагин общения для RustCloud: личные и групповые чаты между пользователями облака, звонки через
-LiveKit (когда ядро даст `permissions.media`). Нужен RustCloud с API плагинов 0.2.19.
+LiveKit (когда ядро даст `permissions.media`). Нужен RustCloud с API плагинов 0.2.22.
 
 Устройство — [docs/design.md](docs/design.md).
 
@@ -16,7 +16,7 @@ cp target/wasm32-wasip2/release/rc_talk.wasm dist/rc-talk/app.wasm
 (cd dist && zip -r rc-talk.zip rc-talk)
 ```
 
-`wit/app.wit` — копия контракта из `rustcloud/crates/plugin-api/wit/app.wit` (0.2.19).
+`wit/app.wit` — копия контракта из `rustcloud/crates/plugin-api/wit/app.wit` (0.2.22).
 
 ## Установка
 

@@ -105,17 +105,17 @@ fn parse_state(bytes: Option<&[u8]>) -> Result<(Book, Rooms)> {
     }
 }
 
-/// Whether `me` is a bot, as the cloud says (`false` on any error: the rules
-/// for a person are the safer ones).
-pub fn is_bot(me: &str) -> bool {
-    accounts::is_bot(me).unwrap_or(false)
+/// Whether `me` is a bot, as the cloud says. No guess on an error: a bot
+/// taken for a person would lose what came meanwhile (a delivery is retried).
+fn is_bot(me: &str) -> Result<bool> {
+    accounts::is_bot(me).map_err(|e| format!("is-bot: {e:?}"))
 }
 
 /// The state as it is now, to look at.
 pub fn load(me: Sender) -> Result<State> {
     let file = read_tagged(STATE)?;
     let (book, rooms) = parse_state(file.bytes.as_deref())?;
-    let is_bot = is_bot(&me.id);
+    let is_bot = is_bot(&me.id)?;
     Ok(State { me, book, rooms, is_bot })
 }
 
@@ -124,7 +124,7 @@ pub fn load(me: Sender) -> Result<State> {
 /// way round), `change` runs again on what they wrote: it must do nothing but
 /// change the state, and expect anything it checked before to have changed.
 pub fn update<T>(me: &Sender, mut change: impl FnMut(&mut State) -> T) -> Result<T> {
-    let is_bot = is_bot(&me.id);
+    let is_bot = is_bot(&me.id)?;
     for _ in 0..TRIES {
         let file = read_tagged(STATE)?;
         let (book, rooms) = parse_state(file.bytes.as_deref())?;

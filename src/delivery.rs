@@ -63,8 +63,9 @@ pub fn send(user: &User, to: &[String], envelope: &Envelope) -> Result<(), Error
     Ok(())
 }
 
-/// Sets the number by Talk in the user's side panel.
-pub fn badge(count: u32) {
+/// Sets the number by Talk in the user's side panel (`None`: a bot has no panel).
+pub fn badge(count: Option<u32>) {
+    let Some(count) = count else { return };
     if let Err(e) = notify::badge(count) {
         log::warn(&format!("talk: badge: {e:?}"));
     }
@@ -100,34 +101,28 @@ pub fn run_batch(user: &User, batch: &[Job]) -> Vec<Outcome> {
 
     let now = Utc::now();
     let taken = store::update(&sender(user), |state| {
-        let mut accepted: Vec<Sender> = Vec::new();
-        let effects: Vec<inbox::Effect> = incoming
-            .iter()
-            .flat_map(|(_, _, from, envelope)| {
-                // A request a bot takes at once: answer it, or the asker
-                // waits for an acceptance that never comes from a page.
-                let fresh = state.is_bot
-                    && matches!(envelope.body, Body::ContactRequest)
-                    && !state.book.contacts.contains_key(&from.id);
-                let effects = inbox::apply(state, from, envelope, now);
-                if fresh && state.accepted(&from.id) && !accepted.iter().any(|a| a.id == from.id) {
-                    accepted.push(from.clone());
-                }
-                effects
-            })
-            .collect();
-        (effects, state.waiting(), accepted)
+        // Who to tell that their request is accepted, and the job it came in.
+        let mut accepted: Vec<(usize, String)> = Vec::new();
+        let mut effects: Vec<inbox::Effect> = Vec::new();
+        for (_, i, from, envelope) in &incoming {
+            effects.extend(inbox::apply(state, from, envelope, now));
+            if state.owes_accept(from, envelope) && !accepted.iter().any(|(_, id)| *id == from.id) {
+                accepted.push((*i, from.id.clone()));
+            }
+        }
+        (effects, state.badge(), accepted)
     })
     .and_then(|(effects, waiting, accepted)| store::carry_out(effects).map(|()| (waiting, accepted)));
     match taken {
         Ok((waiting, accepted)) => {
-            for who in accepted {
-                answer_accept(user, &who, now);
+            for (i, id) in accepted {
+                // The request again later: it changes nothing but asks for the answer.
+                if let Err(e) = answer_accept(user, id, now) {
+                    log::warn(&format!("talk: accept for {}: {e:?}", user.username));
+                    outcomes[i] = Outcome::Retry(format!("accept: {e:?}"));
+                }
             }
-            // A bot has no side panel to ring.
-            if !store::is_bot(&user.id) {
-                badge(waiting);
-            }
+            badge(waiting);
             outcomes
         }
         Err(e) => {
@@ -137,12 +132,8 @@ pub fn run_batch(user: &User, batch: &[Job]) -> Vec<Outcome> {
     }
 }
 
-/// Tells one who asked us that we took the request. Best effort: if it fails
-/// the asker stays "asked" and may ask again — the request is then already
-/// in our book and ignored, and the acceptance costs nothing to repeat.
-fn answer_accept(user: &User, who: &Sender, at: DateTime<Utc>) {
+/// Tells one who asked a bot that it took the request.
+fn answer_accept(user: &User, to: String, at: DateTime<Utc>) -> Result<(), Error> {
     let envelope = Envelope { v: ENVELOPE_VERSION, id: crate::random_id(), sent_at: at, body: Body::ContactAccept };
-    if let Err(e) = send(user, std::slice::from_ref(&who.id), &envelope) {
-        log::warn(&format!("talk: accept {}: {e:?}", who.username));
-    }
+    send(user, &[to], &envelope)
 }
