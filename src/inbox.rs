@@ -27,6 +27,8 @@ pub struct State {
     pub me: Sender,
     pub book: Book,
     pub rooms: Rooms,
+    /// Whether this is a bot account (from `accounts::is-bot`).
+    pub is_bot: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -67,6 +69,11 @@ impl State {
         self.rooms.values().filter(|r| !r.left).map(|r| r.unread).sum()
     }
 
+    /// The number to show in the side panel; a bot has none.
+    pub fn badge(&self) -> Option<u32> {
+        (!self.is_bot).then(|| self.waiting())
+    }
+
     /// The direct chat with `peer`, made if there is none.
     pub fn direct_room(&mut self, peer: &str, person: Person) -> &mut Room {
         let id = direct_room_id(&self.me.id, peer);
@@ -81,6 +88,7 @@ impl State {
             last_at: None,
             last_text: String::new(),
             unread: 0,
+            pending: Vec::new(),
             left: false,
         });
         room.title = person.label();
@@ -220,6 +228,7 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
                 last_at: Some(now),
                 last_text: String::new(),
                 unread: 0,
+                pending: Vec::new(),
                 left: false,
             });
             entry.title = title.chars().take(100).collect();
@@ -248,6 +257,7 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
             Vec::new()
         }
         Body::Msg { room, text } => {
+            let is_bot = state.is_bot;
             let (Some(room), mut effects) = state.room_for(room, from, now) else { return Vec::new() };
             let message = Message {
                 id: envelope.id.clone(),
@@ -257,7 +267,11 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
                 edited: false,
                 deleted: false,
             };
-            room.unread += 1;
+            if is_bot {
+                room.add_pending(&message.id, day_of(&message.at));
+            } else {
+                room.unread += 1;
+            }
             if room.last_at.is_none_or(|last| last <= envelope.sent_at) {
                 room.last_at = Some(envelope.sent_at);
                 room.last_text = text.chars().take(100).collect();
@@ -303,7 +317,7 @@ mod tests {
     }
 
     fn state(me: &str) -> State {
-        State { me: sender(me), book: Book::default(), rooms: Rooms::new() }
+        State { me: sender(me), book: Book::default(), rooms: Rooms::new(), is_bot: false }
     }
 
     fn member(name: &str) -> Member {
@@ -409,6 +423,7 @@ mod tests {
                 last_at: Some(Utc::now()),
                 last_text: "hello?".into(),
                 unread: 1,
+                pending: vec![],
                 left: false,
             },
         );

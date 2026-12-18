@@ -1,7 +1,7 @@
 id = "rc-talk"
 version = "0.2.3"
 # The version of wit/app.wit.
-api = "=0.2.22"
+api = "^0.2.22"
 # What the administrator sees on the plugin's Status tab.
 status = "/status"
 # Deliveries to one user never run at once: they rewrite the same state.json.

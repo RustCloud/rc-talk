@@ -64,10 +64,10 @@ fn route(user: &User, method: &str, path: &str, query: &str, body: &[u8]) -> Ans
         ("POST", ["rooms", id, "messages"]) => send(user, id, &parse::<Text>(body)?.text),
         ("POST", ["rooms", id, "edit"]) => edit(user, id, parse(body)?),
         ("POST", ["rooms", id, "delete"]) => delete(user, id, parse(body)?),
-        ("POST", ["rooms", id, "read"]) => read(user, id, None),
+        ("POST", ["rooms", id, "read"]) => read(user, id),
         ("POST", ["rooms", id, "call"]) => call(user, id),
         (method, segments) if segments.first().is_some_and(|s| *s == "bot") => {
-            crate::bots::handle(user, method, &segments[1..], query, body)
+            crate::bots::handle(user, method, &segments[1..], body)
         }
         _ => Err(NOT_FOUND),
     }
@@ -145,7 +145,7 @@ fn settings_json() -> Value {
 fn state(user: &User) -> Answer {
     let state = load(user)?;
     let value = state_json(&state, user);
-    delivery::badge(state.waiting());
+    delivery::badge(state.badge());
     Ok(value)
 }
 
@@ -224,7 +224,7 @@ fn set_contact(user: &User, id: &str, to: Option<ContactState>) -> Answer {
                 state.book.contacts.remove(id);
             }
         }
-        state.waiting()
+        state.badge()
     })?;
     delivery::badge(waiting);
     Ok(json!({}))
@@ -293,6 +293,7 @@ fn new_group(user: &User, group: Group) -> Answer {
         last_at: Some(Utc::now()),
         last_text: String::new(),
         unread: 0,
+        pending: Vec::new(),
         left: false,
     };
     commit(user, |state| state.rooms.insert(id.clone(), room.clone()))?;
@@ -462,27 +463,17 @@ fn delete(user: &User, id: &str, change: Change) -> Answer {
     Ok(json!({}))
 }
 
-/// Nothing unread in a room. The page reads without `seen`; a bot passes the
-/// `last_at` it saw in `updates`, and `unread` stays if a message arrived
-/// since — the next poll brings it (updates are at least once).
-pub(crate) fn read(user: &User, id: &str, seen: Option<&DateTime<Utc>>) -> Answer {
+fn read(user: &User, id: &str) -> Answer {
+    change_room(user, id, Room::read_all)
+}
+
+/// Changes what is unread in a room, and the badge with it.
+pub(crate) fn change_room(user: &User, id: &str, mut change: impl FnMut(&mut Room)) -> Answer {
     let waiting = commit(user, |state| {
-        let found = state
-            .rooms
-            .get_mut(id)
-            .map(|room| {
-                if seen.is_none_or(|seen| room.last_at.is_none_or(|last| last <= *seen)) {
-                    room.unread = 0;
-                }
-            })
-            .is_some();
-        found.then(|| state.waiting())
+        change(state.rooms.get_mut(id)?);
+        Some(state.badge())
     })?;
-    let waiting = waiting.ok_or(NOT_FOUND)?;
-    // A bot has no side panel to ring.
-    if !store::is_bot(&user.id) {
-        delivery::badge(waiting);
-    }
+    delivery::badge(waiting.ok_or(NOT_FOUND)?);
     Ok(json!({}))
 }
 

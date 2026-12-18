@@ -62,8 +62,9 @@ pub fn send(user: &User, to: &[String], envelope: &Envelope) -> Result<(), Error
     Ok(())
 }
 
-/// Sets the number by Talk in the user's side panel.
-pub fn badge(count: u32) {
+/// Sets the number by Talk in the user's side panel (`None`: a bot has no panel).
+pub fn badge(count: Option<u32>) {
+    let Some(count) = count else { return };
     if let Err(e) = notify::badge(count) {
         log::warn(&format!("talk: badge: {e:?}"));
     }
@@ -101,15 +102,12 @@ pub fn run_batch(user: &User, batch: &[Job]) -> Vec<Outcome> {
     let taken = store::update(&sender(user), |state| {
         let effects: Vec<inbox::Effect> =
             incoming.iter().flat_map(|(_, _, from, envelope)| inbox::apply(state, from, envelope, now)).collect();
-        (effects, state.waiting())
+        (effects, state.badge())
     })
     .and_then(|(effects, waiting)| store::carry_out(effects).map(|()| waiting));
     match taken {
         Ok(waiting) => {
-            // A bot has no side panel to ring.
-            if !store::is_bot(&user.id) {
-                badge(waiting);
-            }
+            badge(waiting);
             outcomes
         }
         Err(e) => {
