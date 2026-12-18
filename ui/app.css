@@ -1,36 +1,38 @@
+/* The panel's palette: warm stone greys with an orange accent
+   (server's web/src/app.css). */
 :root {
-  --bg: #ffffff;
-  --text: #1d2125;
-  --muted: #707a86;
-  --line: #e4e7eb;
-  --hover: #f2f4f6;
-  --accent: #3a7bd5;
+  --bg: #f6f6f4;
+  --text: #1c1917;
+  --muted: #6b6560;
+  --line: #e2dfdb;
+  --hover: #f1efec;
+  --accent: #c2410c;
   --accent-text: #ffffff;
-  --selected: #3a7bd5;
-  --selected-text: #ffffff;
-  --chat-bg: #dfe6ee;
-  --mine: #dcf3d0;
-  --mine-meta: #4f9a3c;
+  --selected: #fdeee3;
+  --selected-text: #1c1917;
+  --chat-bg: #efece8;
+  --mine: #ffe8d5;
+  --mine-meta: #a3541a;
   --theirs: #ffffff;
-  --danger: #d93f3f;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.12);
+  --danger: #b91c1c;
+  --shadow: 0 1px 2px rgba(28, 25, 23, 0.12);
   color-scheme: light;
 }
 :root[data-theme='dark'] {
-  --bg: #1b1f24;
-  --text: #e8eaed;
-  --muted: #8d96a1;
-  --line: #2b3036;
-  --hover: #252a30;
-  --accent: #5b9bea;
-  --accent-text: #ffffff;
-  --selected: #2f5f9e;
-  --selected-text: #ffffff;
-  --chat-bg: #12161a;
-  --mine: #2e5734;
-  --mine-meta: #9fd58e;
-  --theirs: #232a31;
-  --danger: #ef6b6b;
+  --bg: #161412;
+  --text: #ece8e4;
+  --muted: #a39d97;
+  --line: #36322e;
+  --hover: #2b2724;
+  --accent: #fb923c;
+  --accent-text: #1c1917;
+  --selected: #3a2416;
+  --selected-text: #ece8e4;
+  --chat-bg: #121110;
+  --mine: #7c2d12;
+  --mine-meta: #fdba74;
+  --theirs: #201d1a;
+  --danger: #f87171;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
   color-scheme: dark;
 }
@@ -71,15 +73,16 @@ svg { width: 22px; height: 22px; fill: currentColor; flex: none; }
 .avatar { display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 50%; color: #fff; font-weight: 600; font-size: 17px; letter-spacing: 0.02em; user-select: none; flex: none; }
 .avatar.small { width: 36px; height: 36px; font-size: 14px; }
 .avatar.big { width: 88px; height: 88px; font-size: 32px; }
-.c0 { background: linear-gradient(#ff8e86, #e5594f); }
-.c1 { background: linear-gradient(#ffc070, #f08f2d); }
-.c2 { background: linear-gradient(#b694f9, #8a63e3); }
-.c3 { background: linear-gradient(#87d97a, #4db343); }
-.c4 { background: linear-gradient(#6fd3e3, #2fa8c4); }
-.c5 { background: linear-gradient(#72b5f7, #3a86df); }
-.c6 { background: linear-gradient(#ff8fba, #e3588e); }
-.n0 { color: #d4473d; } .n1 { color: #d77a1b; } .n2 { color: #7b52d6; } .n3 { color: #3d9e33; }
-.n4 { color: #1f97b3; } .n5 { color: #2f78cf; } .n6 { color: #d1477e; }
+/* Avatar colours: a warm family led by the panel's orange. */
+.c0 { background: linear-gradient(#e8926b, #c0532a); }
+.c1 { background: linear-gradient(#f5b566, #dd8a26); }
+.c2 { background: linear-gradient(#c9a06b, #9c743d); }
+.c3 { background: linear-gradient(#9dbb72, #6e8f45); }
+.c4 { background: linear-gradient(#7fb8ac, #4d8d80); }
+.c5 { background: linear-gradient(#a5a2c9, #716ca3); }
+.c6 { background: linear-gradient(#e08ba0, #b95370); }
+.n0 { color: #b3502a; } .n1 { color: #b97114; } .n2 { color: #8a6432; } .n3 { color: #5d7c36; }
+.n4 { color: #3d7a6d; } .n5 { color: #635e93; } .n6 { color: #a84362; }
 
 .fab { position: absolute; right: 20px; bottom: 20px; width: 54px; height: 54px; border: 0; border-radius: 50%; background: var(--accent); color: var(--accent-text); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); display: inline-flex; align-items: center; justify-content: center; }
 .fab svg { width: 24px; height: 24px; }
@@ -146,8 +149,8 @@ dialog { width: min(380px, 92vw); padding: 20px; border: 0; border-radius: 14px;
 dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
 dialog h2 { margin: 0 0 14px; font-size: 17px; }
 dialog label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; font-size: 13px; color: var(--muted); }
-dialog input:not([type='checkbox']) { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; outline: none; }
-dialog input:not([type='checkbox']):focus { border-color: var(--accent); }
+dialog input:not([type='checkbox']), dialog textarea { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; outline: none; resize: vertical; }
+dialog input:not([type='checkbox']):focus, dialog textarea:focus { border-color: var(--accent); }
 .legend { font-size: 13px; color: var(--muted); margin: 4px 0; }
 #group-members { max-height: 280px; overflow-y: auto; margin: 0 -8px; }
 #group-members label { flex-direction: row; align-items: center; gap: 10px; margin: 0; padding: 6px 8px; border-radius: 8px; color: var(--text); font-size: 14px; cursor: pointer; }
@@ -169,3 +172,8 @@ dialog menu button:hover { background: var(--hover); }
 
 :root[data-theme='dark'] .day, :root[data-theme='dark'] .older, :root[data-theme='dark'] .service,
 :root[data-theme='dark'] #empty span { background: rgba(255, 255, 255, 0.1); }
+
+:root[data-theme='dark'] .n0 { color: #e8926b; } :root[data-theme='dark'] .n1 { color: #f0b060; }
+:root[data-theme='dark'] .n2 { color: #d3b088; } :root[data-theme='dark'] .n3 { color: #b3cf8a; }
+:root[data-theme='dark'] .n4 { color: #93cabb; } :root[data-theme='dark'] .n5 { color: #b6b2e0; }
+:root[data-theme='dark'] .n6 { color: #eda0b5; }

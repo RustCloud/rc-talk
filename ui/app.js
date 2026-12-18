@@ -1,24 +1,20 @@
-// The Talk page: one list of chats (requests to talk are chats too) and the
-// open chat. It runs in the panel's sandboxed <iframe>; every request goes
-// through rustcloud.fetch.
+// The Talk page: the list of chats and the open chat. It runs in the panel's
+// sandboxed <iframe>; every request goes through rustcloud.fetch.
 //
 // New messages: the cloud delivers them into the user's AppData and tells
 // the page with the event `changed` (rustcloud.onEvent); the page reloads.
 (async () => {
   const TEXTS = {
     en: {
-      search: 'Search', newContact: 'New contact', newGroup: 'New group', username: 'Username',
-      contactHint: 'If this user may receive messages from you, they will see the request.',
-      cancel: 'Cancel', ask: 'Send request', create: 'Create', groupTitle: 'Group name', members: 'Members',
+      search: 'Search', newContact: 'Write a message', newGroup: 'New group', username: 'Username',
+      firstMessage: 'First message',
+      contactHint: 'The message goes to the username: the chat opens when they answer.',
+      cancel: 'Cancel', send: 'Send', create: 'Create', groupTitle: 'Group name', members: 'Members',
       noContacts: 'Add contacts first: only they can be invited to a group.',
-      accept: 'Accept', block: 'Block', unblock: 'Unblock', removeContact: 'Remove contact',
-      wantsToTalk: 'wants to talk', wantsTitle: 'wants to add you to contacts',
-      wantsText: 'Accept to start a chat. A blocked user can\'t send you anything.',
-      requestSent: 'request sent', askedTitle: 'Request sent',
-      askedText: 'When they accept it, the chat opens here.', cancelRequest: 'Cancel request',
-      sayHello: 'Say hello!', groupCreated: 'Group created', blocked: 'You blocked this user.',
-      notContact: 'Not in your contacts: you can\'t write here.',
-      empty: 'Select a chat to start messaging', nothing: 'No chats yet. Tap the pencil to add a contact.',
+      block: 'Block', unblock: 'Unblock', removeContact: 'Remove contact',
+      sayHello: 'Say hello!', groupCreated: 'Group created',
+      notContact: 'This user blocked you: they can\'t receive your messages.',
+      empty: 'Select a chat to start messaging', nothing: 'No chats yet. Tap the pencil to write a message.',
       notFound: 'Nothing found', placeholder: 'Message',
       callsSoon: 'Calls will work once the cloud allows the camera and microphone for plugins.',
       tooMany: 'Too many messages at once: wait a minute.',
@@ -28,18 +24,15 @@
       membersCount: { one: '# member', other: '# members' },
     },
     ru: {
-      search: 'Поиск', newContact: 'Новый контакт', newGroup: 'Новая группа', username: 'Имя пользователя',
-      contactHint: 'Если этому пользователю можно вам писать, он увидит запрос.',
-      cancel: 'Отмена', ask: 'Отправить запрос', create: 'Создать', groupTitle: 'Название группы', members: 'Участники',
+      search: 'Поиск', newContact: 'Написать сообщение', newGroup: 'Новая группа', username: 'Имя пользователя',
+      firstMessage: 'Первое сообщение',
+      contactHint: 'Сообщение уйдёт по имени пользователя: беседа откроется, когда он ответит.',
+      cancel: 'Отмена', send: 'Отправить', create: 'Создать', groupTitle: 'Название группы', members: 'Участники',
       noContacts: 'Сначала добавьте контакты: в группу можно пригласить только их.',
-      accept: 'Принять', block: 'Заблокировать', unblock: 'Разблокировать', removeContact: 'Удалить контакт',
-      wantsToTalk: 'хочет связаться с вами', wantsTitle: 'хочет добавить вас в контакты',
-      wantsText: 'Примите, чтобы начать беседу. Заблокированный не сможет вам ничего отправить.',
-      requestSent: 'запрос отправлен', askedTitle: 'Запрос отправлен',
-      askedText: 'Когда его примут, здесь откроется беседа.', cancelRequest: 'Отменить запрос',
-      sayHello: 'Напишите первым!', groupCreated: 'Группа создана', blocked: 'Вы заблокировали этого пользователя.',
-      notContact: 'Не в ваших контактах: писать сюда нельзя.',
-      empty: 'Выберите, кому хотели бы написать', nothing: 'Бесед пока нет. Нажмите на карандаш, чтобы добавить контакт.',
+      block: 'Заблокировать', unblock: 'Разблокировать', removeContact: 'Удалить контакт',
+      sayHello: 'Напишите первым!', groupCreated: 'Группа создана',
+      notContact: 'Этот пользователь заблокировал вас: он не получит ваших сообщений.',
+      empty: 'Выберите, кому хотели бы написать', nothing: 'Бесед пока нет. Нажмите на карандаш, чтобы написать сообщение.',
       notFound: 'Ничего не найдено', placeholder: 'Сообщение',
       callsSoon: 'Звонки заработают, когда облако разрешит плагинам камеру и микрофон.',
       tooMany: 'Слишком много сообщений сразу: подождите минуту.',
@@ -125,7 +118,7 @@
   }
 
   let state = null;
-  let open = null;          // { kind: 'room' | 'incoming' | 'asked', id }
+  let open = null;          // { kind: 'room', id }
   let older = null;         // `before` of the next page
   let shown = [];           // messages of the open room
   let editing = null;       // the message being edited
@@ -139,15 +132,6 @@
   // ——— the list ———
   function entries() {
     const list = [];
-    for (const [id, contact] of Object.entries(state.contacts)) {
-      if (contact.state !== 'incoming') continue;
-      list.push({ kind: 'incoming', id, key: id, title: label(contact), name: personName(contact),
-        at: contact.since, preview: t.wantsToTalk, note: true, dot: true });
-    }
-    for (const [username, at] of Object.entries(state.asked)) {
-      list.push({ kind: 'asked', id: username, key: username, title: username, name: username,
-        at, preview: t.requestSent, note: true });
-    }
     for (const room of Object.values(state.rooms)) {
       const peer = room.peer ? room.names[room.peer] : null;
       list.push({ kind: 'room', id: room.id, key: room.peer || room.id, title: room.title,
@@ -203,57 +187,24 @@
     $('empty').hidden = true;
     $('chat-head').hidden = false;
     $('messages').hidden = false;
-    if (kind === 'room') {
-      await showRoom(true);
-    } else {
-      showRequest();
-    }
+    await showRoom(true);
     renderSide();
-  }
-
-  function showRequest() {
-    const { kind, id } = open;
-    $('call').hidden = true;
-    $('more').hidden = true;
-    $('compose').hidden = true;
-    shown = [];
-    if (kind === 'incoming') {
-      const contact = state.contacts[id];
-      setHead(id, personName(contact), label(contact), contact.username);
-      $('messages').replaceChildren(el('div', { className: 'card' },
-        avatar(id, personName(contact), 'big'),
-        el('h2', { textContent: label(contact) }),
-        el('p', { textContent: t.wantsTitle }),
-        el('p', { className: 'hint', textContent: t.wantsText }),
-      ));
-      setBar(
-        barButton(t.block, () => act(() => api('/contacts/block', { id })), true),
-        barButton(t.accept, () => act(() => api('/contacts/accept', { id }))),
-      );
-    } else {
-      setHead(id, id, id, t.requestSent);
-      $('messages').replaceChildren(el('div', { className: 'card' },
-        avatar(id, id, 'big'),
-        el('h2', { textContent: t.askedTitle }),
-        el('p', { textContent: id }),
-        el('p', { className: 'hint', textContent: t.askedText }),
-      ));
-      setBar(barButton(t.cancelRequest, () => act(() => api('/asked/cancel', { username: id })), true));
-    }
   }
 
   async function showRoom(scroll) {
     const room = state.rooms[open.id];
-    const peer = room.peer ? state.contacts[room.peer] : null;
+    // The peer may be a username still: the chat opened with a first message,
+    // they haven't answered, so there is no contact for them yet.
+    const contact = room.peer ? state.contacts[room.peer] : null;
     const peerName = room.peer ? room.names[room.peer] : null;
     setHead(room.peer || room.id, peerName ? personName(peerName) : room.title, room.title,
-      room.peer ? (peerName?.username || '') : plural(t.membersCount, room.members.length));
+      room.peer ? (peerName?.username || room.peer) : plural(t.membersCount, room.members.length));
     $('call').hidden = !state.calls || room.left;
-    $('more').hidden = room.peer ? !peer : room.left;
-    const writable = !room.left && (!room.peer || peer?.state === 'accepted');
+    $('more').hidden = room.peer ? !peerName : room.left;
+    const writable = !room.left && (!room.peer || contact?.state !== 'blocked');
     $('compose').hidden = !writable;
     if (writable) setBar();
-    else if (peer?.state === 'blocked') setBar(barButton(t.unblock, () => act(() => api('/contacts/remove', { id: room.peer }))));
+    else if (contact?.state === 'blocked') setBar(barButton(t.unblock, () => act(() => api('/contacts/remove', { id: room.peer }))));
     else setBar(barNote(room.left ? t.left : t.notContact));
     await reloadRoom(scroll);
     // Seen as it came (not while the tab is hidden): no unread mark, no number in the side panel.
@@ -382,14 +333,19 @@
   $('more').addEventListener('click', (event) => {
     const room = state.rooms[open.id];
     const box = event.currentTarget.getBoundingClientRect();
+    // Block and remove work on a contact: a peer that hasn't answered is a
+    // username, not an account yet.
+    const contact = room.peer ? state.contacts[room.peer] : null;
     const items = room.peer
-      ? [
-        [t.block, () => act(() => api('/contacts/block', { id: room.peer })), true],
-        [t.removeContact, () => act(() => api('/contacts/remove', { id: room.peer })), true],
-      ]
+      ? (contact
+        ? [
+          [t.block, () => act(() => api('/contacts/block', { id: room.peer })), true],
+          [t.removeContact, () => act(() => api('/contacts/remove', { id: room.peer })), true],
+        ]
+        : [])
       : [[t.leave, () => act(() => api(`/rooms/${open.id}/leave`, {})), true]];
-    if (room.peer && state.contacts[room.peer]?.state === 'blocked') items.shift();
-    openMenu(box.right, box.bottom, items);
+    if (contact?.state === 'blocked') items.shift();
+    if (items.length) openMenu(box.right, box.bottom, items);
   });
 
   // ——— the menu ———
@@ -434,13 +390,16 @@
     const dialog = $('contact-dialog');
     if (dialog.returnValue !== 'ok') return;
     const username = dialog.querySelector('[name=username]').value.trim();
-    if (username && await act(() => api('/contacts', { username }))) {
-      if (state.asked[username]) show('asked', username);
+    const text = dialog.querySelector('[name=text]').value.trim();
+    if (!username || !text) return;
+    if (await act(() => api('/contacts', { username, text }))) {
+      const room = Object.values(state.rooms).find((r) => r.peer === username);
+      if (room) await show('room', room.id);
     }
   });
 
   function newGroup() {
-    const contacts = Object.entries(state.contacts).filter(([, c]) => c.state === 'accepted');
+    const contacts = Object.entries(state.contacts).filter(([, c]) => c.state !== 'blocked');
     if (!contacts.length) return toast(t.noContacts);
     const dialog = $('group-dialog');
     dialog.querySelector('form').reset();
@@ -488,16 +447,10 @@
     state = await api('/state');
   }
 
-  // What was open may have changed: a request accepted becomes the chat.
+  // What was open may have changed.
   function follow() {
     if (!open) return null;
-    if (open.kind === 'room') return state.rooms[open.id] ? open : null;
-    const peer = open.kind === 'incoming'
-      ? (state.contacts[open.id]?.state === 'incoming' ? null : open.id)
-      : (state.asked[open.id] ? null : Object.keys(state.contacts).find((id) => state.contacts[id].username === open.id && state.contacts[id].state === 'accepted'));
-    if (!peer && (open.kind === 'incoming' ? state.contacts[open.id] : state.asked[open.id])) return open;
-    const room = peer && Object.values(state.rooms).find((r) => r.peer === peer);
-    return room ? { kind: 'room', id: room.id } : null;
+    return state.rooms[open.id] ? open : null;
   }
 
   // Something came or changed: reload what is shown. Events that come while
@@ -516,10 +469,8 @@
             if (open) $('back').click();
           } else if (next.kind !== open.kind || next.id !== open.id) {
             await show(next.kind, next.id);
-          } else if (next.kind === 'room') {
-            await showRoom(false);
           } else {
-            showRequest();
+            await showRoom(false);
           }
           renderSide();
         } catch { /* the next event or a return to the tab */ }

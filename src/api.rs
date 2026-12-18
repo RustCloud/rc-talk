@@ -1,14 +1,13 @@
 //! The page's JSON API under `/app/rc-talk/api/`. People are named by account
-//! id (`id`), except a new contact request, which can only name a username.
+//! id (`id`), except the first message to someone new, which can only name a
+//! username.
 //!
 //! | request                              | body                       | what                                  |
 //! |--------------------------------------|----------------------------|---------------------------------------|
-//! | `GET  /state`                        |                            | me, contacts, asked, rooms, what works |
-//! | `POST /contacts`                     | `{username}`               | ask (or accept, if they asked)        |
-//! | `POST /contacts/accept`              | `{id}`                     | accept a request                      |
+//! | `GET  /state`                        |                            | me, contacts, rooms, what works       |
+//! | `POST /contacts`                     | `{username, text}`         | the first message, by username        |
 //! | `POST /contacts/block`               | `{id}`                     | take nothing of theirs                |
 //! | `POST /contacts/remove`              | `{id}`                     | forget (a blocked one is unblocked)   |
-//! | `POST /asked/cancel`                 | `{username}`               | forget a request of mine              |
 //! | `POST /rooms`                        | `{title, members: [id]}`   | new group of accepted contacts        |
 //! | `POST /rooms/<id>/members`           | `{title, members: [id]}`   | the owner changes the group           |
 //! | `POST /rooms/<id>/leave`             |                            | leave a group                         |
@@ -55,11 +54,9 @@ fn route(user: &User, method: &str, path: &str, query: &str, body: &[u8]) -> Ans
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     match (method, segments.as_slice()) {
         ("GET", ["state"]) => state(user),
-        ("POST", ["contacts"]) => ask(user, parse::<Named>(body)?.username),
-        ("POST", ["contacts", "accept"]) => accept(user, &parse::<Id>(body)?.id),
+        ("POST", ["contacts"]) => first_message(user, parse(body)?),
         ("POST", ["contacts", "block"]) => set_contact(user, &parse::<Id>(body)?.id, Some(ContactState::Blocked)),
         ("POST", ["contacts", "remove"]) => set_contact(user, &parse::<Id>(body)?.id, None),
-        ("POST", ["asked", "cancel"]) => cancel_ask(user, &parse::<Named>(body)?.username),
         ("POST", ["rooms"]) => new_group(user, parse(body)?),
         ("POST", ["rooms", id, "members"]) => change_group(user, id, parse(body)?),
         ("POST", ["rooms", id, "leave"]) => leave(user, id),
@@ -86,8 +83,9 @@ pub(crate) fn parse<T: for<'a> Deserialize<'a>>(body: &[u8]) -> Result<T, Failur
 }
 
 #[derive(Deserialize)]
-struct Named {
+struct ContactNew {
     username: String,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -156,47 +154,53 @@ pub(crate) fn state_json(state: &State, user: &User) -> Value {
     json!({
         "me": { "id": user.id, "username": user.username, "display_name": user.display_name },
         "contacts": state.book.contacts,
-        "asked": state.book.asked,
         "rooms": state.rooms,
         "calls": livekit::Config::from_settings(&settings_json()).is_some(),
     })
 }
 
-fn ask(user: &User, username: String) -> Answer {
-    let username = username.trim().to_owned();
-    if !valid_username(&username) || username == user.username {
+/// The first message to someone new, by username: there is no id until they
+/// answer, so it goes to the username and the chat opens on it (the id of a
+/// chat of mine and a username: the recipient answers into it, and it then
+/// moves onto their id). Once the peer is known, [`send`] writes by id.
+fn first_message(user: &User, contact: ContactNew) -> Answer {
+    let username = contact.username.trim().to_owned();
+    let text = contact.text.trim_end().to_owned();
+    if !valid_username(&username) || username == user.username || text.trim().is_empty() || split_text(&text).len() > 1
+    {
         return Err(BAD);
     }
     let state = load(user)?;
-    // Someone with this username already in the book: answer by their id.
-    let known = state.book.contacts.iter().find(|(_, c)| c.username == username).map(|(id, c)| (id.clone(), c.state));
-    match known {
-        Some((id, ContactState::Incoming)) => return accept(user, &id),
-        Some((_, contact_state)) => return Ok(json!({ "state": contact_state })),
-        None => {}
+    // A chat with this username already opened: write in it.
+    if let Some(room) = state.rooms.values().find(|r| {
+        r.peer
+            .as_ref()
+            .is_some_and(|p| p == &username || state.book.contacts.get(p).is_some_and(|c| c.username == username))
+    }) {
+        return send(user, &room.id, &text);
     }
-    sent(delivery::send(user, std::slice::from_ref(&username), &envelope(Body::ContactRequest, Utc::now())))?;
-    let now = Utc::now();
-    commit(user, |state| state.book.asked.insert(username.clone(), now))?;
-    Ok(json!({ "state": "asked" }))
-}
-
-fn accept(user: &User, id: &str) -> Answer {
-    let state = load(user)?;
-    state.book.contacts.get(id).filter(|c| c.state == ContactState::Incoming).ok_or(NOT_FOUND)?;
-    deliver(user, &[id.to_owned()], Body::ContactAccept)?;
-    let now = Utc::now();
-    let waiting = commit(user, |state| {
-        if let Some(contact) = state.book.contacts.get_mut(id).filter(|c| c.state == ContactState::Incoming) {
-            contact.state = ContactState::Accepted;
-            contact.since = now;
-            let person = contact.person();
-            state.direct_room(id, person);
-        }
-        state.waiting()
+    let peer = state.book.contacts.iter().find(|(_, c)| c.username == username && c.state != ContactState::Blocked);
+    let room = direct_room_id(&user.id, peer.map_or(&username, |(id, _)| id));
+    let envelope = envelope(Body::Msg { room: room.clone(), text: text.clone() }, Utc::now());
+    sent(delivery::send(user, std::slice::from_ref(&username), &envelope))?;
+    store::append(
+        &room,
+        Message {
+            id: envelope.id.clone(),
+            from: user.id.clone(),
+            at: envelope.sent_at,
+            text: text.clone(),
+            edited: false,
+            deleted: false,
+        },
+    )
+    .map_err(fail)?;
+    let person = Person { username: username.clone(), display_name: String::new() };
+    let title = person.label();
+    commit(user, |state| {
+        state.direct_room(&room, person.clone()).title = title.clone();
     })?;
-    delivery::badge(waiting);
-    Ok(json!({ "state": ContactState::Accepted }))
+    Ok(json!({ "id": room }))
 }
 
 fn set_contact(user: &User, id: &str, to: Option<ContactState>) -> Answer {
@@ -223,11 +227,6 @@ fn set_contact(user: &User, id: &str, to: Option<ContactState>) -> Answer {
         state.waiting()
     })?;
     delivery::badge(waiting);
-    Ok(json!({}))
-}
-
-fn cancel_ask(user: &User, username: &str) -> Answer {
-    commit(user, |state| state.book.asked.remove(username.trim()))?;
     Ok(json!({}))
 }
 
@@ -376,9 +375,15 @@ fn leave(user: &User, id: &str) -> Answer {
 }
 
 /// A room I may write in, and who else gets what I write.
+/// A room I may write in, and who else gets what I write. In a direct chat
+/// the peer may be a username still (the chat opened with a first message,
+/// they haven't answered): only a blocked one gets nothing.
 fn writable<'a>(state: &'a State, user: &User, id: &str) -> Result<(&'a Room, Vec<String>), Failure> {
     let room = state.rooms.get(id).ok_or(NOT_FOUND)?;
-    let peer_ok = room.peer.as_ref().is_none_or(|peer| state.accepted(peer));
+    let peer_ok = room
+        .peer
+        .as_ref()
+        .is_none_or(|peer| state.book.contacts.get(peer).is_none_or(|c| c.state != ContactState::Blocked));
     if room.left || !room.members.contains(&user.id) || !peer_ok {
         return Err(FORBIDDEN);
     }

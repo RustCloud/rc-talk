@@ -5,8 +5,8 @@
 //! with the bot as the user — so its chats are its own AppData, read and
 //! written by the same [`crate::store`] code as a person's. What differs:
 //!
-//! - a bot has no page, so [`crate::inbox`] accepts its contact requests at
-//!   once (and [`crate::delivery`] answers with `contact_accept`);
+//! - a bot has no page, and needs none: a message from anyone opens a chat
+//!   with them at once ([`crate::inbox`]);
 //! - it works outside the cloud: it polls [`updates`] and answers with
 //!   [`crate::api`]'s send, Telegram-style — read, do the work, reply.
 //!

@@ -115,8 +115,7 @@ pub fn is_bot(me: &str) -> bool {
 pub fn load(me: Sender) -> Result<State> {
     let file = read_tagged(STATE)?;
     let (book, rooms) = parse_state(file.bytes.as_deref())?;
-    let is_bot = is_bot(&me.id);
-    Ok(State { me, book, rooms, is_bot })
+    Ok(State { me, book, rooms })
 }
 
 /// Loads the state, lets `change` work on it and saves it if it changed. If
@@ -124,11 +123,10 @@ pub fn load(me: Sender) -> Result<State> {
 /// way round), `change` runs again on what they wrote: it must do nothing but
 /// change the state, and expect anything it checked before to have changed.
 pub fn update<T>(me: &Sender, mut change: impl FnMut(&mut State) -> T) -> Result<T> {
-    let is_bot = is_bot(&me.id);
     for _ in 0..TRIES {
         let file = read_tagged(STATE)?;
         let (book, rooms) = parse_state(file.bytes.as_deref())?;
-        let mut state = State { me: me.clone(), book, rooms, is_bot };
+        let mut state = State { me: me.clone(), book, rooms };
         let out = change(&mut state);
         let bytes = serde_json::to_vec(&SavedRef { book: &state.book, rooms: &state.rooms })
             .map_err(|e| format!("{STATE}: {e}"))?;
@@ -220,8 +218,34 @@ pub fn carry_out(effects: Vec<Effect>) -> Result<()> {
             Effect::Append { room, message } => append(&room, message)?,
             Effect::Edit { room, day, msg, from, text } => edit(&room, &day, &msg, &from, &text)?,
             Effect::Delete { room, day, msg, from } => delete(&room, &day, &msg, &from)?,
+            Effect::Migrate { from, to } => migrate(&from, &to)?,
         }
     }
+    Ok(())
+}
+
+/// Moves the day files of one room onto another (a chat opened by username
+/// moves onto the peer's id). Messages already in `to` stay; the old folder
+/// goes. Retried after a failure: appending the same messages again changes
+/// nothing, and deleting what is already gone is fine.
+fn migrate(from: &str, to: &str) -> Result<()> {
+    let days = match appdata::list(&format!("rooms/{from}")) {
+        Ok(entries) => entries,
+        // Nothing there: the folder simply isn't.
+        Err(appdata::Error::NotFound) => return Ok(()),
+        Err(e) => return Err(format!("{from}: {e:?}")),
+    };
+    for day in days.into_iter().filter(|e| !e.is_dir) {
+        let messages = match appdata::read(&format!("rooms/{from}/{}", day.name)) {
+            Ok(bytes) => parse_day(&bytes),
+            Err(appdata::Error::NotFound) => continue,
+            Err(e) => return Err(format!("{from}/{}: {e:?}", day.name)),
+        };
+        for message in messages {
+            append(to, message)?;
+        }
+    }
+    let _ = appdata::delete(&format!("rooms/{from}"));
     Ok(())
 }
 

@@ -5,9 +5,10 @@
 //! Everyone is matched by account id ([`Sender::id`]); names are only shown.
 //!
 //! Rules:
-//! - from someone who isn't an accepted contact only `contact_request` is taken
-//!   (and nothing is answered automatically: an answer would tell the sender
-//!   that the username exists) — a bot excepted, it takes requests at once;
+//! - a message in a direct chat from someone unknown takes them in: the
+//!   contact is accepted at once and the chat opens — there is no request to
+//!   answer. A chat opened with a first message by username (the peer's id
+//!   unknown, its id made of the username) moves onto the peer's id;
 //! - nothing from a blocked contact;
 //! - a group is created only by an invite from its owner, an accepted contact;
 //!   only the owner changes it; a member leaves only by themself; messages
@@ -26,27 +27,44 @@ pub struct State {
     pub me: Sender,
     pub book: Book,
     pub rooms: Rooms,
-    /// `me` is a bot (the cloud's `accounts.is-bot`): it has no page to
-    /// answer from, so it takes every contact request at once.
-    pub is_bot: bool,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Effect {
-    Append { room: String, message: Message },
-    Edit { room: String, day: String, msg: String, from: String, text: String },
-    Delete { room: String, day: String, msg: String, from: String },
+    Append {
+        room: String,
+        message: Message,
+    },
+    Edit {
+        room: String,
+        day: String,
+        msg: String,
+        from: String,
+        text: String,
+    },
+    Delete {
+        room: String,
+        day: String,
+        msg: String,
+        from: String,
+    },
+    /// A chat opened with a first message by username (its id is made of the
+    /// peer's username) moves onto the peer's id: the day files follow.
+    Migrate {
+        from: String,
+        to: String,
+    },
 }
 
 impl State {
+    /// A contact whose nothing is cut off (an old `Incoming` reads as taken).
     pub fn accepted(&self, id: &str) -> bool {
-        self.book.contacts.get(id).is_some_and(|c| c.state == ContactState::Accepted)
+        self.book.contacts.get(id).is_some_and(|c| c.state != ContactState::Blocked)
     }
 
-    /// The number by Talk in the side panel: unread messages and requests.
+    /// The number by Talk in the side panel: unread messages.
     pub fn waiting(&self) -> u32 {
-        let requests = self.book.contacts.values().filter(|c| c.state == ContactState::Incoming).count() as u32;
-        self.rooms.values().filter(|r| !r.left).map(|r| r.unread).sum::<u32>() + requests
+        self.rooms.values().filter(|r| !r.left).map(|r| r.unread).sum()
     }
 
     /// The direct chat with `peer`, made if there is none.
@@ -70,21 +88,71 @@ impl State {
         room
     }
 
-    /// The room `id` if `sender` may write in it now.
-    fn room_for(&mut self, id: &str, sender: &Sender) -> Option<&mut Room> {
-        if *id == direct_room_id(&self.me.id, &sender.id) {
-            if !self.accepted(&sender.id) {
-                return None;
+    /// The room `id` if `sender` may write in it now, and what the day files
+    /// must do about it. In a direct chat an unknown person takes themselves
+    /// in: the contact is accepted at once. A chat opened with a first message
+    /// by username (its id is made of the username, the peer's id unknown)
+    /// moves onto the peer's id: [`Effect::Migrate`]. An edit or a delete in
+    /// such a chat of the sender's applies to the chat here as it is.
+    fn room_for(
+        &mut self,
+        id: &str,
+        sender: &Sender,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> (Option<&mut Room>, Vec<Effect>) {
+        let canonical = direct_room_id(&self.me.id, &sender.id);
+        let pseudo = direct_room_id(&self.me.id, &sender.username);
+        if *id == canonical {
+            if !self.book.contacts.contains_key(&sender.id) {
+                self.book.contacts.insert(
+                    sender.id.clone(),
+                    Contact {
+                        state: ContactState::Accepted,
+                        username: sender.username.clone(),
+                        display_name: sender.display_name.clone(),
+                        since: now,
+                    },
+                );
             }
-            return Some(self.direct_room(&sender.id, Person::from(sender)));
+            // The chat here may have been opened by username while their id
+            // was unknown: it moves onto it, day files and all.
+            let mut effects = Vec::new();
+            if pseudo != canonical {
+                if let Some(old) = self.rooms.get(&pseudo) {
+                    let (unread, last_at, last_text) = (old.unread, old.last_at, old.last_text.clone());
+                    let room = self.direct_room(&sender.id, Person::from(sender));
+                    room.unread += unread;
+                    if room.last_at.is_none_or(|last| last_at.is_none_or(|old| last <= old)) {
+                        room.last_at = last_at;
+                        room.last_text = last_text;
+                    }
+                    self.rooms.remove(&pseudo);
+                    effects.push(Effect::Migrate { from: pseudo, to: canonical.clone() });
+                }
+            }
+            return (Some(self.direct_room(&sender.id, Person::from(sender))), effects);
         }
-        let room = self
+        // The sender's chat opened by username (theirs, not ours): their edit
+        // or delete of it is our chat's edit or delete.
+        if *id == pseudo && self.book.contacts.get(&sender.id).is_some_and(|c| c.username == sender.username) {
+            return match self.rooms.get_mut(&canonical) {
+                Some(room) => {
+                    room.names.insert(sender.id.clone(), Person::from(sender));
+                    (Some(room), Vec::new())
+                }
+                None => (None, Vec::new()),
+            };
+        }
+        let Some(room) = self
             .rooms
             .get_mut(id)
-            .filter(|room| room.peer.is_none() && !room.left && room.members.contains(&sender.id))?;
+            .filter(|room| room.peer.is_none() && !room.left && room.members.contains(&sender.id))
+        else {
+            return (None, Vec::new());
+        };
         // The server's word on who wrote replaces the owner's.
         room.names.insert(sender.id.clone(), Person::from(sender));
-        Some(room)
+        (Some(room), Vec::new())
     }
 
     /// Keeps a contact's names as the server gives them.
@@ -130,45 +198,6 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
         None => {}
     }
     match &envelope.body {
-        Body::ContactRequest => {
-            if state.book.contacts.contains_key(&from.id) {
-                return Vec::new();
-            }
-            // A bot has no page to answer from: it takes the request at once
-            // (the delivery answers with `contact_accept`). For a person,
-            // both asked is agreement on both sides.
-            let both = state.book.asked.remove(&from.username).is_some();
-            let contact_state = if state.is_bot || both { ContactState::Accepted } else { ContactState::Incoming };
-            state.book.contacts.insert(
-                from.id.clone(),
-                Contact {
-                    state: contact_state,
-                    username: from.username.clone(),
-                    display_name: from.display_name.clone(),
-                    since: now,
-                },
-            );
-            if contact_state == ContactState::Accepted {
-                state.direct_room(&from.id, Person::from(from));
-            }
-            Vec::new()
-        }
-        Body::ContactAccept => {
-            if state.book.contacts.contains_key(&from.id) || state.book.asked.remove(&from.username).is_none() {
-                return Vec::new();
-            }
-            state.book.contacts.insert(
-                from.id.clone(),
-                Contact {
-                    state: ContactState::Accepted,
-                    username: from.username.clone(),
-                    display_name: from.display_name.clone(),
-                    since: now,
-                },
-            );
-            state.direct_room(&from.id, Person::from(from));
-            Vec::new()
-        }
         Body::RoomInvite { room, title, members } => {
             let Some(members) = members_of(members) else { return Vec::new() };
             let me = state.me.id.clone();
@@ -219,7 +248,7 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
             Vec::new()
         }
         Body::Msg { room, text } => {
-            let Some(room) = state.room_for(room, from) else { return Vec::new() };
+            let (Some(room), mut effects) = state.room_for(room, from, now) else { return Vec::new() };
             let message = Message {
                 id: envelope.id.clone(),
                 from: from.id.clone(),
@@ -233,24 +262,34 @@ pub fn apply(state: &mut State, from: &Sender, envelope: &Envelope, now: chrono:
                 room.last_at = Some(envelope.sent_at);
                 room.last_text = text.chars().take(100).collect();
             }
-            vec![Effect::Append { room: room.id.clone(), message }]
+            effects.push(Effect::Append { room: room.id.clone(), message });
+            effects
         }
-        Body::MsgEdit { room, msg, at, text } => match state.room_for(room, from) {
-            Some(room) => vec![Effect::Edit {
-                room: room.id.clone(),
-                day: day_of(at),
-                msg: msg.clone(),
-                from: from.id.clone(),
-                text: text.clone(),
-            }],
-            None => Vec::new(),
-        },
-        Body::MsgDelete { room, msg, at } => match state.room_for(room, from) {
-            Some(room) => {
-                vec![Effect::Delete { room: room.id.clone(), day: day_of(at), msg: msg.clone(), from: from.id.clone() }]
+        Body::MsgEdit { room, msg, at, text } => {
+            let (room, mut effects) = state.room_for(room, from, now);
+            if let Some(room) = room {
+                effects.push(Effect::Edit {
+                    room: room.id.clone(),
+                    day: day_of(at),
+                    msg: msg.clone(),
+                    from: from.id.clone(),
+                    text: text.clone(),
+                });
             }
-            None => Vec::new(),
-        },
+            effects
+        }
+        Body::MsgDelete { room, msg, at } => {
+            let (room, mut effects) = state.room_for(room, from, now);
+            if let Some(room) = room {
+                effects.push(Effect::Delete {
+                    room: room.id.clone(),
+                    day: day_of(at),
+                    msg: msg.clone(),
+                    from: from.id.clone(),
+                });
+            }
+            effects
+        }
     }
 }
 
@@ -264,11 +303,7 @@ mod tests {
     }
 
     fn state(me: &str) -> State {
-        State { me: sender(me), book: Book::default(), rooms: Rooms::new(), is_bot: false }
-    }
-
-    fn bot_state(me: &str) -> State {
-        State { is_bot: true, ..state(me) }
+        State { me: sender(me), book: Book::default(), rooms: Rooms::new() }
     }
 
     fn member(name: &str) -> Member {
@@ -293,40 +328,35 @@ mod tests {
         );
     }
 
+    fn block(s: &mut State, name: &str) {
+        let who = sender(name);
+        s.book.contacts.insert(
+            who.id.clone(),
+            Contact {
+                state: ContactState::Blocked,
+                username: who.username,
+                display_name: who.display_name,
+                since: Utc::now(),
+            },
+        );
+    }
+
     #[test]
-    fn strangers_only_ask() {
+    fn a_stranger_message_takes_them_in_and_opens_the_chat() {
         let mut bob = state("bob");
         let room = direct_room_id("id-bob", "id-alice");
         let msg = envelope(Body::Msg { room: room.clone(), text: "hi".into() });
-        assert!(apply(&mut bob, &sender("alice"), &msg, Utc::now()).is_empty());
-        assert!(bob.rooms.is_empty());
-
-        apply(&mut bob, &sender("alice"), &envelope(Body::ContactRequest), Utc::now());
-        assert_eq!(bob.book.contacts["id-alice"].state, ContactState::Incoming);
-        // Still not a contact: messages are dropped until bob accepts.
-        assert!(apply(&mut bob, &sender("alice"), &msg, Utc::now()).is_empty());
-    }
-
-    #[test]
-    fn accepted_contact_writes_in_the_direct_chat() {
-        let mut alice = state("alice");
-        alice.book.asked.insert("bob".into(), Utc::now());
-        apply(&mut alice, &sender("bob"), &envelope(Body::ContactAccept), Utc::now());
-        assert_eq!(alice.book.contacts["id-bob"].state, ContactState::Accepted);
-        assert!(alice.book.asked.is_empty());
-
-        let room = direct_room_id("id-alice", "id-bob");
-        let msg = Body::Msg { room: room.clone(), text: "hi".into() };
-        let effects = apply(&mut alice, &sender("bob"), &envelope(msg), Utc::now());
+        let effects = apply(&mut bob, &sender("alice"), &msg, Utc::now());
+        assert_eq!(bob.book.contacts["id-alice"].state, ContactState::Accepted);
         assert!(
-            matches!(&effects[..], [Effect::Append { room: r, message }] if *r == room && message.from == "id-bob")
+            matches!(&effects[..], [Effect::Append { room: r, message }] if *r == room && message.from == "id-alice")
         );
-        assert_eq!(alice.rooms[&room].unread, 1);
-        assert_eq!(alice.rooms[&room].title, "BOB (bob)");
+        assert_eq!(bob.rooms[&room].unread, 1);
+        assert_eq!(bob.rooms[&room].title, "ALICE (alice)");
     }
 
     #[test]
-    fn the_badge_counts_unread_and_requests() {
+    fn the_badge_counts_unread_messages() {
         let mut alice = state("alice");
         befriend(&mut alice, "bob");
         let room = direct_room_id("id-alice", "id-bob");
@@ -334,76 +364,75 @@ mod tests {
             let msg = Body::Msg { room: room.clone(), text: "hi".into() };
             apply(&mut alice, &sender("bob"), &envelope(msg), Utc::now());
         }
-        apply(&mut alice, &sender("carol"), &envelope(Body::ContactRequest), Utc::now());
-        assert_eq!(alice.waiting(), 3);
+        assert_eq!(alice.waiting(), 2);
         alice.rooms.get_mut(&room).unwrap().left = true;
-        assert_eq!(alice.waiting(), 1);
+        assert_eq!(alice.waiting(), 0);
     }
 
     #[test]
-    fn a_new_owner_of_a_username_is_someone_else() {
-        // The old bob was a contact; his account was deleted and a new one took "bob".
-        let mut alice = state("alice");
-        befriend(&mut alice, "bob");
-        let new_bob = Sender { id: "id-new".into(), username: "bob".into(), display_name: "Bob".into() };
-        let old_room = direct_room_id("id-alice", "id-bob");
-        let msg = Body::Msg { room: old_room, text: "it's me".into() };
-        assert!(apply(&mut alice, &new_bob, &envelope(msg), Utc::now()).is_empty());
-        apply(&mut alice, &new_bob, &envelope(Body::ContactRequest), Utc::now());
-        assert_eq!(alice.book.contacts["id-new"].state, ContactState::Incoming);
-        assert_eq!(alice.book.contacts["id-bob"].state, ContactState::Accepted);
-    }
-
-    #[test]
-    fn a_bot_takes_every_request_at_once() {
-        let mut bot = bot_state("helper_bot");
-        apply(&mut bot, &sender("alice"), &envelope(Body::ContactRequest), Utc::now());
-        assert_eq!(bot.book.contacts["id-alice"].state, ContactState::Accepted);
-        // And its messages land in the direct chat right away.
-        let room = direct_room_id("id-helper_bot", "id-alice");
-        let msg = Body::Msg { room: room.clone(), text: "hi".into() };
-        assert_eq!(apply(&mut bot, &sender("alice"), &envelope(msg), Utc::now()).len(), 1);
-        assert_eq!(bot.rooms[&room].unread, 1);
-    }
-
-    #[test]
-    fn a_bot_stays_closed_to_a_blocked_one() {
-        let mut bot = bot_state("helper_bot");
-        let mallory = sender("mallory");
-        bot.book.contacts.insert(
-            mallory.id.clone(),
+    fn an_old_incoming_contact_reads_as_taken() {
+        // Talk 0.2 saved contacts with an `Incoming` state; there is no
+        // request to answer now, so their messages are taken.
+        let mut bob = state("bob");
+        block(&mut bob, "someone");
+        bob.book.contacts.insert(
+            "id-old".into(),
             Contact {
-                state: ContactState::Blocked,
-                username: "mallory".into(),
-                display_name: "m".into(),
+                state: serde_json::from_str("\"incoming\"").unwrap(),
+                username: "old".into(),
+                display_name: "Old".into(),
                 since: Utc::now(),
             },
         );
-        apply(&mut bot, &mallory, &envelope(Body::ContactRequest), Utc::now());
-        assert_eq!(bot.book.contacts[&mallory.id].state, ContactState::Blocked);
+        assert!(bob.accepted("id-old"));
+        let room = direct_room_id("id-bob", "id-old");
+        let msg = Body::Msg { room, text: "hi".into() };
+        assert_eq!(apply(&mut bob, &sender("old"), &envelope(msg), Utc::now()).len(), 1);
     }
 
     #[test]
-    fn accept_without_request_is_ignored() {
+    fn a_chat_opened_by_username_moves_onto_the_peer_id() {
+        // Bob wrote first by username: his chat lives under bob's id made of
+        // alice's username. Now alice answers in the real direct room.
         let mut alice = state("alice");
-        apply(&mut alice, &sender("mallory"), &envelope(Body::ContactAccept), Utc::now());
-        assert!(alice.book.contacts.is_empty());
+        let pseudo = direct_room_id("id-alice", "bob");
+        let canonical = direct_room_id("id-alice", "id-bob");
+        alice.rooms.insert(
+            pseudo.clone(),
+            Room {
+                id: pseudo.clone(),
+                peer: Some("bob".into()),
+                title: "bob".into(),
+                owner: "bob".into(),
+                members: vec!["id-alice".into(), "bob".into()],
+                names: Default::default(),
+                last_at: Some(Utc::now()),
+                last_text: "hello?".into(),
+                unread: 1,
+                left: false,
+            },
+        );
+        let msg = Body::Msg { room: canonical.clone(), text: "hi".into() };
+        let effects = apply(&mut alice, &sender("bob"), &envelope(msg), Utc::now());
+        assert_eq!(alice.book.contacts["id-bob"].state, ContactState::Accepted);
+        assert!(!alice.rooms.contains_key(&pseudo));
+        let room = &alice.rooms[&canonical];
+        assert_eq!(room.unread, 2);
+        assert_eq!(room.title, "BOB (bob)");
+        assert!(matches!(&effects[..],
+                [Effect::Migrate { from, to }, Effect::Append { room: r, .. }]
+                    if from == &pseudo && to == &canonical && r == &canonical));
     }
 
     #[test]
     fn blocked_sender_is_ignored() {
         let mut bob = state("bob");
         let mallory = sender("mallory");
-        bob.book.contacts.insert(
-            mallory.id.clone(),
-            Contact {
-                state: ContactState::Blocked,
-                username: "mallory".into(),
-                display_name: "m".into(),
-                since: Utc::now(),
-            },
-        );
-        apply(&mut bob, &mallory, &envelope(Body::ContactRequest), Utc::now());
+        block(&mut bob, "mallory");
+        let room = direct_room_id("id-bob", &mallory.id);
+        let msg = Body::Msg { room, text: "hi".into() };
+        assert!(apply(&mut bob, &mallory, &envelope(msg), Utc::now()).is_empty());
+        assert!(!bob.rooms.values().any(|r| r.peer.as_deref() == Some(&mallory.id)));
         assert_eq!(bob.book.contacts[&mallory.id].state, ContactState::Blocked);
     }
 
