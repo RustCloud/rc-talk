@@ -107,7 +107,7 @@ fn parse_state(bytes: Option<&[u8]>) -> Result<(Book, Rooms)> {
 
 /// Whether `me` is a bot, as the cloud says. No guess on an error: a bot
 /// taken for a person would lose what came meanwhile (a delivery is retried).
-fn is_bot(me: &str) -> Result<bool> {
+pub fn is_bot(me: &str) -> Result<bool> {
     accounts::is_bot(me).map_err(|e| format!("is-bot: {e:?}"))
 }
 
@@ -220,8 +220,34 @@ pub fn carry_out(effects: Vec<Effect>) -> Result<()> {
             Effect::Append { room, message } => append(&room, message)?,
             Effect::Edit { room, day, msg, from, text } => edit(&room, &day, &msg, &from, &text)?,
             Effect::Delete { room, day, msg, from } => delete(&room, &day, &msg, &from)?,
+            Effect::Migrate { from, to } => migrate(&from, &to)?,
         }
     }
+    Ok(())
+}
+
+/// Moves the day files of one room onto another (a chat opened by username
+/// moves onto the peer's id). Messages already in `to` stay; the old folder
+/// goes. Retried after a failure: appending the same messages again changes
+/// nothing, and deleting what is already gone is fine.
+fn migrate(from: &str, to: &str) -> Result<()> {
+    let days = match appdata::list(&format!("rooms/{from}")) {
+        Ok(entries) => entries,
+        // Nothing there: the folder simply isn't.
+        Err(appdata::Error::NotFound) => return Ok(()),
+        Err(e) => return Err(format!("{from}: {e:?}")),
+    };
+    for day in days.into_iter().filter(|e| !e.is_dir) {
+        let messages = match appdata::read(&format!("rooms/{from}/{}", day.name)) {
+            Ok(bytes) => parse_day(&bytes),
+            Err(appdata::Error::NotFound) => continue,
+            Err(e) => return Err(format!("{from}/{}: {e:?}", day.name)),
+        };
+        for message in messages {
+            append(to, message)?;
+        }
+    }
+    let _ = appdata::delete(&format!("rooms/{from}"));
     Ok(())
 }
 

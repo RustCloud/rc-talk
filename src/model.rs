@@ -9,7 +9,7 @@
 //!
 //! | path                            | what                                              |
 //! |---------------------------------|---------------------------------------------------|
-//! | `state.json`                    | [`Book`] (contacts by id, my requests by username) and `rooms` ([`Rooms`]: chats, members, unread) |
+//! | `state.json`                    | [`Book`] (contacts by id) and `rooms` ([`Rooms`]: chats, members, unread) |
 //! | `rooms/<id>/<YYYY-MM-DD>.jsonl` | [`Message`]s of a chat, one file per day (UTC)     |
 //!
 //! One file for the book and the rooms: a change to both is one
@@ -91,11 +91,6 @@ pub struct Envelope {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Body {
-    /// "Let's talk", sent to a username: the only envelope taken from someone
-    /// who isn't a contact.
-    ContactRequest,
-    /// The recipient accepted a request of ours.
-    ContactAccept,
     /// A group chat the sender owns, with us among its members.
     RoomInvite {
         room: String,
@@ -130,14 +125,17 @@ pub enum Body {
     },
 }
 
+/// Talk 0.2 kept an `Incoming` state (a contact request to answer); there is
+/// no request to answer now, so an old one reads as accepted.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ContactState {
-    /// They asked, we haven't answered.
-    Incoming,
     Accepted,
     /// Nothing of theirs is taken.
     Blocked,
+    /// A state of an older Talk: taken as accepted.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -154,12 +152,13 @@ impl Contact {
     }
 }
 
-/// Contacts by account id, and the usernames I asked (their id comes with the answer).
+/// Contacts by account id. (Talk 0.2 also kept `asked`, the usernames I sent
+/// contact requests to; serde ignores it in an old file and it is dropped on
+/// the next write.)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct Book {
     pub contacts: BTreeMap<String, Contact>,
-    pub asked: BTreeMap<String, DateTime<Utc>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

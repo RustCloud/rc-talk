@@ -3,11 +3,10 @@
 //! AppData only, and says who added it and when (`jobs.origins`): a sender
 //! can't pretend to be someone else.
 //!
-//! Recipients the sender may not reach — unknown, blocked, kept apart by the
+//! Recipients the sender may not reach — blocked, kept apart by the
 //! administrator — get nothing, and the sender gets the same answer: it
-//! doesn't tell who exists. So nothing is answered automatically either —
-//! a bot recipient excepted: [`inbox`] takes its contact requests at once,
-//! and [`run_batch`] answers them with `contact_accept`.
+//! doesn't tell who exists. A first message goes to a username (until the
+//! person answers, their id is unknown); the rest goes to ids.
 
 use chrono::{DateTime, Utc};
 
@@ -101,27 +100,13 @@ pub fn run_batch(user: &User, batch: &[Job]) -> Vec<Outcome> {
 
     let now = Utc::now();
     let taken = store::update(&sender(user), |state| {
-        // Who to tell that their request is accepted, and the job it came in.
-        let mut accepted: Vec<(usize, String)> = Vec::new();
-        let mut effects: Vec<inbox::Effect> = Vec::new();
-        for (_, i, from, envelope) in &incoming {
-            effects.extend(inbox::apply(state, from, envelope, now));
-            if state.owes_accept(from, envelope) && !accepted.iter().any(|(_, id)| *id == from.id) {
-                accepted.push((*i, from.id.clone()));
-            }
-        }
-        (effects, state.badge(), accepted)
+        let effects: Vec<inbox::Effect> =
+            incoming.iter().flat_map(|(_, _, from, envelope)| inbox::apply(state, from, envelope, now)).collect();
+        (effects, state.badge())
     })
-    .and_then(|(effects, waiting, accepted)| store::carry_out(effects).map(|()| (waiting, accepted)));
+    .and_then(|(effects, waiting)| store::carry_out(effects).map(|()| waiting));
     match taken {
-        Ok((waiting, accepted)) => {
-            for (i, id) in accepted {
-                // The request again later: it changes nothing but asks for the answer.
-                if let Err(e) = answer_accept(user, id, now) {
-                    log::warn(&format!("talk: accept for {}: {e:?}", user.username));
-                    outcomes[i] = Outcome::Retry(format!("accept: {e:?}"));
-                }
-            }
+        Ok(waiting) => {
             badge(waiting);
             outcomes
         }
@@ -130,10 +115,4 @@ pub fn run_batch(user: &User, batch: &[Job]) -> Vec<Outcome> {
             batch.iter().map(|_| Outcome::Retry(e.clone())).collect()
         }
     }
-}
-
-/// Tells one who asked a bot that it took the request.
-fn answer_accept(user: &User, to: String, at: DateTime<Utc>) -> Result<(), Error> {
-    let envelope = Envelope { v: ENVELOPE_VERSION, id: crate::random_id(), sent_at: at, body: Body::ContactAccept };
-    send(user, &[to], &envelope)
 }
